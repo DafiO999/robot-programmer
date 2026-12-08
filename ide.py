@@ -9,7 +9,7 @@ from tkinter import font, messagebox, ttk
 import tokenize
 
 from project import parent
-from theme import AMBER, BG, BORDER, EDITOR, GREEN, HOVER, KEYWORD, MUTED, PANEL, TEXT, button, scrollbar
+from theme import ACCENT, BORDER, BUTTON, COMMAND, EDITOR, ERROR, FAINT, HOVER, KEYWORD, MUTED, PANEL, SAND, TEXT, button, scrollbar
 
 
 COMMANDS = {"move", "turn_left", "turn_right", "pick_up", "drop", "can_move", "at_goal", "get_item_type", "range"}
@@ -34,7 +34,7 @@ class Explorer(tk.Frame):
         row = font.Font(font=typeface).metrics("linespace") + 8
         style.configure("Explorer.Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT,
                         font=typeface, rowheight=row, borderwidth=0, indent=14)
-        style.map("Explorer.Treeview", background=[("selected", HOVER)], foreground=[("selected", TEXT)])
+        style.map("Explorer.Treeview", background=[("selected", BUTTON)], foreground=[("selected", TEXT)])
         style.layout("Explorer.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         style.layout("Explorer.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
             ("Treeitem.indicator", {"side": "left", "sticky": ""}),
@@ -53,7 +53,7 @@ class Explorer(tk.Frame):
             control.configure(padx=2, pady=2)
             control.pack(side="right", padx=(4, 0))
 
-        self.message = tk.Label(self, text="", bg=PANEL, fg=AMBER, font=typeface,
+        self.message = tk.Label(self, text="", bg=PANEL, fg=ACCENT, font=typeface,
                                 justify="left", anchor="w")
         self.bind("<Configure>", lambda event: self.message.configure(wraplength=event.width - 16))
         body = tk.Frame(self, bg=PANEL)
@@ -71,7 +71,7 @@ class Explorer(tk.Frame):
         self.tree.bind("<Delete>", lambda event: self.delete())
 
         self.menu = tk.Menu(self, tearoff=False, bg=PANEL, fg=TEXT, activebackground=HOVER,
-                            activeforeground=TEXT, disabledforeground="#7e939f", font=typeface,
+                            activeforeground=TEXT, disabledforeground=FAINT, font=typeface,
                             borderwidth=1, relief="solid")
         self.menu.add_command(label="Новый файл", command=lambda: self.start_create(False))
         self.menu.add_command(label="Новая папка", command=lambda: self.start_create(True))
@@ -174,9 +174,9 @@ class Explorer(tk.Frame):
         self.tree.see(item)
         depth = 0 if not folder else folder.count("/") + 1
         offset = 14 * depth + 34
-        entry = tk.Entry(self.tree, font=self.typeface, bg=EDITOR, fg=TEXT, insertbackground=AMBER,
+        entry = tk.Entry(self.tree, font=self.typeface, bg=EDITOR, fg=TEXT, insertbackground=ACCENT,
                          selectbackground=BORDER, relief="flat", highlightthickness=1,
-                         highlightbackground=AMBER, highlightcolor=AMBER)
+                         highlightbackground=ACCENT, highlightcolor=ACCENT)
         entry.insert(0, name)
         entry.select_range(0, "end")
         entry.focus_set()
@@ -278,14 +278,14 @@ class TabBar(tk.Frame):
             tab = tk.Frame(self.strip, bg=EDITOR if current else PANEL, cursor="hand2",
                            highlightthickness=0)
             tab.pack(side="left", padx=(0, 1))
-            tk.Frame(tab, bg=AMBER if current else PANEL, height=2).pack(fill="x")
+            tk.Frame(tab, bg=ACCENT if current else PANEL, height=2).pack(fill="x")
             title = tk.Label(tab, text=path.rpartition("/")[2], font=self.typeface,
                              bg=tab["bg"], fg=TEXT if current else MUTED, padx=10, pady=5)
             title.pack(side="left")
             close = tk.Label(tab, text="×", font=self.typeface, bg=tab["bg"],
                              fg=TEXT if current else MUTED, padx=6)
             close.pack(side="left", padx=(0, 4))
-            close.bind("<Enter>", lambda event, label=close: label.configure(fg=AMBER))
+            close.bind("<Enter>", lambda event, label=close: label.configure(fg=ACCENT))
             close.bind("<Leave>", lambda event, label=close, c=current: label.configure(fg=TEXT if c else MUTED))
             close.bind("<Button-1>", lambda event, p=path: self.on_close(p))
             for widget in (tab, title):
@@ -322,11 +322,11 @@ class CodeEditor(tk.Frame):
     def __init__(self, parent, mono, extra_names=set):
         super().__init__(parent, bg=EDITOR)
         self.extra_names = extra_names
-        self.gutter = tk.Canvas(self, width=40, bg="#1d2935", highlightthickness=0)
+        self.gutter = tk.Canvas(self, width=40, bg=PANEL, highlightthickness=0)
         self.gutter.pack(side="left", fill="y")
         self.mono = mono
         self.text = tk.Text(
-            self, bg=EDITOR, fg=TEXT, insertbackground=AMBER, selectbackground=BORDER,
+            self, bg=EDITOR, fg=TEXT, insertbackground=ACCENT, selectbackground=HOVER, selectforeground=TEXT,
             font=mono, undo=True, wrap="none", padx=8, pady=10, spacing1=3, spacing3=3,
             relief="flat", borderwidth=0, highlightthickness=0, height=8, width=1,
         )
@@ -338,18 +338,18 @@ class CodeEditor(tk.Frame):
         self.text.pack(side="left", fill="both", expand=True)
         self.text.configure(yscrollcommand=self.scrolled, xscrollcommand=self.horizontal.set)
         for tag, color in (
-            ("keyword", KEYWORD), ("command", GREEN), ("number", AMBER),
-            ("comment", MUTED), ("string", "#c5df9d"),
+            ("keyword", KEYWORD), ("command", COMMAND), ("number", SAND),
+            ("comment", FAINT), ("string", SAND),
         ):
             self.text.tag_configure(tag, foreground=color)
-        self.text.tag_configure("active", background="#304b49")
-        self.text.tag_configure("error", background="#582d45")
+        self.text.tag_configure("active", background=BUTTON)
+        self.text.tag_configure("error", background=ERROR)
         self.text.tag_lower("active")
         self.text.tag_lower("error")
         self.text.tag_raise("sel")
         self.names = set()
         self.completions = tk.Listbox(
-            self, bg=PANEL, fg=TEXT, font=mono, selectbackground=HOVER,
+            self, bg=PANEL, fg=TEXT, font=mono, selectbackground=BUTTON,
             selectforeground=TEXT, activestyle="none", exportselection=False,
             takefocus=False, borderwidth=0, highlightthickness=2,
             highlightbackground=BORDER, selectborderwidth=0,
@@ -386,7 +386,7 @@ class CodeEditor(tk.Frame):
         while info := self.text.dlineinfo(f"{line}.0"):
             _, y, _, height, _ = info
             self.gutter.create_text(31, y + height // 2, text=str(line), anchor="e",
-                                    fill=MUTED, font=self.mono)
+                                    fill=FAINT, font=self.mono)
             line += 1
 
     def highlight(self, event=None):
@@ -513,7 +513,7 @@ class CodeEditor(tk.Frame):
             self.completions.insert("end", name + "()" if name in COMMANDS else name)
             color = TEXT
             if name in COMMANDS:
-                color = GREEN
+                color = COMMAND
             elif keyword.iskeyword(name):
                 color = KEYWORD
             self.completions.itemconfigure("end", foreground=color)

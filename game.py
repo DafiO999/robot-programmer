@@ -16,7 +16,7 @@ from ide import CodeEditor, Explorer, TabBar
 from levels import BOOK_PAGES, LEVELS
 from project import Project
 from robot import Robot, run_in_process
-from theme import AMBER, BG, BORDER, BUTTON, EDITOR, GREEN, HOVER, MUTED, PANEL, TEXT, button, scrollbar
+from theme import ACCENT, BG, BORDER, BUTTON, DARK, EDITOR, HOVER, MUTED, PANEL, PRESSED, TEXT, button, scrollbar
 
 
 SAVE_FILE = Path(__file__).with_name("progress.json")
@@ -43,7 +43,7 @@ def load_pixel_font():
 class Field(tk.Canvas):
     def __init__(self, parent, textures):
         super().__init__(parent, bg=EDITOR, highlightthickness=2,
-                         highlightbackground="#324352", width=1, height=1)
+                         highlightbackground=BORDER, width=1, height=1)
         self.textures = textures
         self.zoom = None
         self.board = None
@@ -69,7 +69,7 @@ class Field(tk.Canvas):
         left = (width - columns * tile) // 2
         top = (height - rows * tile) // 2
         self.create_rectangle(left - 5, top - 5, left + tile * columns + 5,
-                              top + tile * rows + 7, fill="#10171e", outline=BORDER, width=2)
+                              top + tile * rows + 7, fill=PANEL, outline=BORDER, width=2)
         for y, row in enumerate(self.board):
             for x, cell in enumerate(row):
                 layers = [f"wall_{(x + y) % 3}" if cell == "#" else f"floor_{(x + y) % 2}"]
@@ -121,7 +121,7 @@ class Game:
         top.pack(fill="x", padx=22, pady=12)
         self.menu_button = self.button(top, "Пауза", self.toggle_menu)
         self.menu_button.pack(side="right", padx=(10, 0))
-        tabs = tk.Frame(top, bg="#10171e", bd=0)
+        tabs = tk.Frame(top, bg=PANEL, bd=0)
         tabs.pack(side="left", fill="x", expand=True)
         self.tabs = []
         for index in range(len(LEVELS)):
@@ -190,8 +190,8 @@ class Game:
         guide_scroll.pack(side="right", fill="y", padx=(0, 4), pady=5)
         self.guide.configure(yscrollcommand=guide_scroll.set)
         self.guide.pack(fill="both", expand=True)
-        self.guide.tag_configure("hint", foreground=AMBER)
-        self.guide.tag_configure("code", foreground=GREEN)
+        self.guide.tag_configure("hint", foreground=ACCENT)
+        self.guide.tag_configure("code", foreground=TEXT, background=EDITOR)
 
         field_top = tk.Frame(right, bg=PANEL)
         field_top.pack(fill="x", padx=12, pady=(9, 5))
@@ -202,13 +202,13 @@ class Game:
                                        lambda: self.select_level(self.level_index + 1), accent=True)
         objective = tk.Frame(right, bg=PANEL)
         objective.pack(fill="x", padx=12, pady=(0, 10))
-        self.map_label = self.label(objective, "", PANEL, AMBER, self.small)
+        self.map_label = self.label(objective, "", PANEL, ACCENT, self.small)
         self.goal = self.label(objective, "", PANEL, TEXT)
         self.goal.pack(side="left", fill="x", expand=True)
         self.goal.bind("<Configure>", lambda event: self.goal.configure(wraplength=event.width))
         self.field = Field(right, self.textures)
         self.field.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        self.cargo_label = self.label(right, "", PANEL, AMBER, self.small)
+        self.cargo_label = self.label(right, "", PANEL, ACCENT, self.small)
         self.cargo_label.pack(fill="x", padx=12, pady=(0, 8))
         self.build_menu()
         root.bind("<Escape>", self.toggle_menu)
@@ -246,7 +246,7 @@ class Game:
             temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2))
             temporary.replace(SAVE_FILE)
         except OSError:
-            self.set_status("Не удалось сохранить прогресс.", AMBER)
+            self.set_status("Не удалось сохранить прогресс.", ACCENT)
 
     def sync_files(self):
         for path, editor in self.editors.items():
@@ -365,7 +365,7 @@ class Game:
         self.menu = tk.Frame(self.root, bg=BG)
         card = self.panel(self.menu)
         card.place(relx=0.5, rely=0.5, anchor="center", width=700)
-        self.menu_title = self.label(card, "Пауза", PANEL, AMBER, self.title)
+        self.menu_title = self.label(card, "Пауза", PANEL, ACCENT, self.title)
         self.menu_title.pack(anchor="center", pady=(22, 8))
         self.menu_level = self.label(card, "", PANEL, MUTED)
         self.menu_level.pack(anchor="center", pady=(0, 16))
@@ -397,8 +397,8 @@ class Game:
         book_scroll.pack(side="right", fill="y")
         self.book_text.configure(yscrollcommand=book_scroll.set)
         self.book_text.pack(fill="both", expand=True)
-        self.book_text.tag_configure("heading", foreground=AMBER, spacing1=8)
-        self.book_text.tag_configure("code", foreground=GREEN)
+        self.book_text.tag_configure("heading", foreground=ACCENT, spacing1=8)
+        self.book_text.tag_configure("code", foreground=TEXT, background=PANEL)
         self.book_text.bind("<Tab>", self.menu_tab)
         self.book_text.bind("<Shift-Tab>", lambda event: self.menu_tab(event, backwards=True))
         self.book_text.bind("<ISO_Left_Tab>", lambda event: self.menu_tab(event, backwards=True))
@@ -418,11 +418,12 @@ class Game:
         for heading, description, example in BOOK_PAGES[index][1]:
             self.book_text.insert("end", heading + "\n", "heading")
             self.book_text.insert("end", description + "\n\n")
-            self.book_text.insert("end", example + "\n\n", "code")
+            self.book_text.insert("end", example + "\n", "code")
+            self.book_text.insert("end", "\n")
         self.book_text.configure(state="disabled")
         self.book_text.yview_moveto(0)
         for page, button in enumerate(self.book_page_buttons):
-            button.configure(bg=AMBER if page == index else BUTTON, fg=BG if page == index else TEXT)
+            button.configure(bg=ACCENT if page == index else BUTTON, fg=DARK if page == index else TEXT)
         self.book_text.focus_set()
 
     def show_menu_actions(self):
@@ -521,7 +522,7 @@ class Game:
         else:
             self.guide.insert("1.0", self.level["guide"])
         self.guide.insert("end", "\n\n")
-        self.guide.insert("end", self.level["syntax"], "code")
+        self.guide.insert("end", self.level["syntax"] + "\n", "code")
         self.guide.configure(state="disabled")
         self.guide.yview_moveto(0)
         for button in (self.hint_button, self.back_hint, self.hide_button):
@@ -563,9 +564,9 @@ class Game:
         self.step_button.configure(state="disabled" if working or self.playing else "normal")
         for index, button in enumerate(self.tabs):
             if index == self.level_index:
-                button.configure(bg=AMBER, fg=BG, activebackground="#ffdab0", activeforeground=BG)
+                button.configure(bg=ACCENT, fg=DARK, activebackground=PRESSED, activeforeground=DARK)
             elif index in self.solved:
-                button.configure(bg="#325847", fg=GREEN, activebackground="#396d57", activeforeground=GREEN)
+                button.configure(bg=MUTED, fg=DARK, activebackground=PRESSED, activeforeground=DARK)
             else:
                 button.configure(bg=BUTTON, fg=TEXT, activebackground=HOVER, activeforeground=TEXT)
         if self.level_index in self.solved and self.level_index < len(LEVELS) - 1:
@@ -672,7 +673,7 @@ class Game:
             message = f"Строка {line} · {message}"
             if path and path != self.project.level_paths[self.level_index]:
                 message = f"{path.rpartition('/')[2]}, {message[0].lower()}{message[1:]}"
-        self.set_status(message, GREEN if success else AMBER)
+        self.set_status(message, TEXT if success else ACCENT)
         self.update_buttons()
         self.save_progress()
 
