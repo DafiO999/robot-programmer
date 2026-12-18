@@ -3,26 +3,32 @@
 from collections import deque
 import ctypes
 from ctypes.util import find_library
-import json
+import math
 import multiprocessing
 import os
+import random
+import sqlite3
 from pathlib import Path
 import sys
 import time
 import tkinter as tk
-from tkinter import font
 
 from ide import CodeEditor, Explorer, TabBar
 from levels import BOOK_PAGES, LEVELS
 from project import Project
 from robot import Robot, run_in_process
-from theme import ACCENT, BG, BORDER, BUTTON, DARK, EDITOR, HOVER, MUTED, PANEL, PRESSED, TEXT, button, scrollbar
+from scene import Field
+from screens import PlayerScreen, ResultsView
+from storage import Storage
+from theme import (ACCENT, BG, BORDER, BUTTON, DARK, EDITOR, HOVER, MUTED, PANEL, PRESSED, SAND, TEXT,
+                   button, fonts, scrollbar)
 
 
-SAVE_FILE = Path(__file__).with_name("progress.json")
 TEXTURES = Path(__file__).with_name("assets") / "textures"
-ITEM_TEXTURES = {"посылка": "parcel", "батарея": "battery", "лом": "scrap", "ключ": "key"}
-FACING = ("right", "down", "left", "up")
+ICONS = Path(__file__).with_name("assets") / "icons"
+CONFETTI_MS = 30
+CONFETTI_PIECES = 90
+POPUP_WIDTH = 440
 
 
 def load_pixel_font():
@@ -40,64 +46,15 @@ def load_pixel_font():
             add_font(None, os.fsencode(path))
 
 
-class Field(tk.Canvas):
-    def __init__(self, parent, textures):
-        super().__init__(parent, bg=EDITOR, highlightthickness=2,
-                         highlightbackground=BORDER, width=1, height=1)
-        self.textures = textures
-        self.zoom = None
-        self.board = None
-        self.bind("<Configure>", self.draw)
-
-    def show(self, board, state):
-        self.board = board
-        self.state = state
-        self.draw()
-
-    def draw(self, event=None):
-        if not self.board:
-            return
-        self.delete("all")
-        rows, columns = len(self.board), len(self.board[0])
-        width, height = self.winfo_width(), self.winfo_height()
-        # Текстуры 16×16 увеличиваются в целое число раз, чтобы пиксели оставались ровными.
-        zoom = max(1, min(4, (width - 32) // (columns * 16), (height - 32) // (rows * 16)))
-        if zoom != self.zoom:
-            self.zoom = zoom
-            self.images = {name: image.zoom(zoom) for name, image in self.textures.items()}
-        tile = 16 * zoom
-        left = (width - columns * tile) // 2
-        top = (height - rows * tile) // 2
-        self.create_rectangle(left - 5, top - 5, left + tile * columns + 5,
-                              top + tile * rows + 7, fill=PANEL, outline=BORDER, width=2)
-        for y, row in enumerate(self.board):
-            for x, cell in enumerate(row):
-                layers = [f"wall_{(x + y) % 3}" if cell == "#" else f"floor_{(x + y) % 2}"]
-                if cell == "G":
-                    layers.append("goal")
-                if (x, y) in self.state.items:
-                    layers.append(ITEM_TEXTURES[self.state.items[x, y]])
-                if (x, y) == self.state.position:
-                    layers.append(f"robot_{FACING[self.state.direction]}")
-                    if self.state.carrying:
-                        layers.append("carry")
-                for name in layers:
-                    self.create_image(left + x * tile, top + y * tile, image=self.images[name], anchor="nw")
-
-
 class Game:
-    def __init__(self, root):
+    KEYS = ("<Escape>", "<Tab>", "<Shift-Tab>", "<ISO_Left_Tab>", "<Control-Return>", "<F8>")
+
+    def __init__(self, root, storage, player, on_switch):
         self.root = root
-        root.title("Робот-программист")
-        root.geometry("1280x820")
-        root.minsize(1040, 660)
-        root.configure(bg=BG)
-        pixel = "Monocraft"
-        if pixel not in font.families(root):
-            pixel = font.nametofont("TkFixedFont").actual("family")
-        self.ui = (pixel, -16)
-        self.small = (pixel, -14)
-        self.title = (pixel, -24)
+        self.storage = storage
+        self.player = player
+        self.on_switch = on_switch
+        self.ui, self.small, self.title = fonts(root)
         self.project = Project(LEVELS)
         self.level_index = 0
         self.solved = set()
@@ -111,16 +68,15 @@ class Game:
         self.playing = False
         self.menu_open = False
         self.resume_playback = False
+        self.run_steps = 0
         self.context = multiprocessing.get_context("spawn")
-        self.textures = {path.stem: tk.PhotoImage(master=root, file=path) for path in TEXTURES.glob("*.png")}
-
-        self.icon = self.textures["robot_right"].zoom(2)
-        root.iconphoto(True, self.icon)
 
         top = tk.Frame(root, bg=BG)
         top.pack(fill="x", padx=22, pady=12)
         self.menu_button = self.button(top, "Пауза", self.toggle_menu)
         self.menu_button.pack(side="right", padx=(10, 0))
+        self.player_label = self.label(top, storage.player_name(player), BG, SAND, self.small)
+        self.player_label.pack(side="right", padx=(14, 0))
         tabs = tk.Frame(top, bg=PANEL, bd=0)
         tabs.pack(side="left", fill="x", expand=True)
         self.tabs = []
@@ -130,18 +86,16 @@ class Game:
             button.grid(row=0, column=index, sticky="ew", padx=2, pady=2)
             self.tabs.append(button)
 
-        content = tk.Frame(root, bg=BG)
+        # Границы между частями окна можно перетаскивать мышью.
+        content = self.split(root, "horizontal")
         content.pack(fill="both", expand=True, padx=22, pady=(0, 18))
-        content.columnconfigure(0, weight=6, uniform="panels")
-        content.columnconfigure(1, weight=5, uniform="panels")
-        content.rowconfigure(0, weight=1)
-        left = tk.Frame(content, bg=BG)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        left = self.split(content, "vertical")
         right = self.panel(content)
-        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        content.add(left, minsize=420, width=670, stretch="always")
+        content.add(right, minsize=320, stretch="always")
 
         code = self.panel(left)
-        code.pack(fill="both", expand=True)
+        left.add(code, minsize=200, stretch="always")
         toolbar = tk.Frame(code, bg=PANEL)
         toolbar.pack(fill="x", padx=8, pady=7)
         self.run_button = self.button(toolbar, "▶ Пуск", self.toggle_run, accent=True)
@@ -154,15 +108,14 @@ class Game:
         self.cursor_label = self.label(toolbar, "", PANEL, MUTED, self.small)
         self.cursor_label.pack(side="right", padx=10)
         self.status = self.label(code, "", PANEL, MUTED, self.small)
-        workspace = tk.Frame(code, bg=BORDER)
-        workspace.pack(fill="both", expand=True)
-        self.explorer = Explorer(workspace, self.project, self.small, self.open_file,
+        self.workspace = self.split(code, "horizontal", gap=4, color=BORDER)
+        self.workspace.pack(fill="both", expand=True)
+        self.explorer = Explorer(self.workspace, self.project, self.small, self.open_file,
                                  self.files_renamed, self.files_deleted, lambda: self.active)
-        self.explorer.configure(width=250)
-        self.explorer.pack_propagate(False)
-        self.explorer.pack(side="left", fill="y", padx=(0, 2))
-        self.editor_area = tk.Frame(workspace, bg=EDITOR)
-        self.editor_area.pack(side="left", fill="both", expand=True)
+        self.explorer_width = 250
+        self.editor_area = tk.Frame(self.workspace, bg=EDITOR)
+        self.workspace.add(self.explorer, minsize=140, width=self.explorer_width, stretch="never")
+        self.workspace.add(self.editor_area, minsize=200, stretch="always")
         self.tabbar = TabBar(self.editor_area, self.small, lambda path: self.open_file(path), self.close_tab)
         self.tabbar.pack(fill="x")
         self.editor_host = tk.Frame(self.editor_area, bg=EDITOR)
@@ -174,7 +127,7 @@ class Game:
         code.bind("<Configure>", lambda event: self.status.configure(wraplength=event.width - 24))
 
         guide_panel = self.panel(left)
-        guide_panel.pack(fill="x", pady=(10, 0))
+        left.add(guide_panel, minsize=110, height=230, stretch="never")
         help_buttons = tk.Frame(guide_panel, bg=PANEL)
         help_buttons.pack(side="bottom", fill="x", padx=8, pady=(0, 7))
         self.hint_button = self.button(help_buttons, "Подсказка", self.reveal_hint)
@@ -206,12 +159,31 @@ class Game:
         self.goal = self.label(objective, "", PANEL, TEXT)
         self.goal.pack(side="left", fill="x", expand=True)
         self.goal.bind("<Configure>", lambda event: self.goal.configure(wraplength=event.width))
-        self.field = Field(right, self.textures)
-        self.field.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        self.cargo_label = self.label(right, "", PANEL, ACCENT, self.small)
-        self.cargo_label.pack(fill="x", padx=12, pady=(0, 8))
+        view = tk.Frame(right, bg=PANEL)
+        view.pack(side="bottom", fill="x", padx=10, pady=(0, 8))
+        self.cargo_label = self.label(view, "", PANEL, ACCENT, self.small)
+        self.cargo_label.pack(side="left", fill="x", expand=True, padx=(2, 0))
+        self.field = Field(right, self.small)
+        self.field.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        self.view_icons = {name: tk.PhotoImage(master=root, file=ICONS / f"{name}.png")
+                           for name in ("rotate_left", "rotate_right")}
+        for text, icon, command in (
+            ("⌂", None, lambda: self.field.reset_view()),
+            ("+", None, lambda: self.field.zoom_step(True)),
+            ("−", None, lambda: self.field.zoom_step(False)),
+            ("", "rotate_right", lambda: self.field.rotate(1)),
+            ("", "rotate_left", lambda: self.field.rotate(-1)),
+        ):
+            control = self.button(view, text, command, compact=True,
+                                  image=self.view_icons[icon] if icon else None)
+            if icon:
+                control.configure(padx=3, pady=3)
+            control.configure(width=2 if not icon else 0)
+            control.pack(side="right", padx=(4, 0))
         self.build_menu()
-        root.bind("<Escape>", self.toggle_menu)
+        self.build_popup()
+        self.results = ResultsView(root, storage, (self.ui, self.small, self.title), self.close_results)
+        root.bind("<Escape>", self.escape)
         root.bind("<Tab>", self.menu_tab)
         root.bind("<Shift-Tab>", lambda event: self.menu_tab(event, backwards=True))
         root.bind("<ISO_Left_Tab>", lambda event: self.menu_tab(event, backwards=True))
@@ -225,27 +197,24 @@ class Game:
             self.open_file(self.saved_active, switch_level=False)
 
     def load_progress(self):
+        """Читает из базы файлы, вкладки, текущий и решённые уровни игрока."""
+        data = self.storage.load(self.player)
         try:
-            data = json.loads(SAVE_FILE.read_text())
-            solved, level = data["solved"], data["level"]
-            assert level in range(len(LEVELS))
-            self.project.load(data)
-            self.solved = {i for i in solved if i in range(len(LEVELS))}
-            self.level_index = level
-            self.saved_tabs = [path for path in data.get("tabs", []) if path in self.project.files]
-            self.saved_active = data.get("active")
-        except (OSError, ValueError, KeyError, TypeError, AssertionError):
-            pass
+            if "files" in data:
+                self.project.load(data)
+        except AssertionError:
+            self.project = Project(LEVELS)
+        self.solved = {i for i in data["solved"] if i in range(len(LEVELS))}
+        if data["level"] in range(len(LEVELS)):
+            self.level_index = data["level"]
+        self.saved_tabs = [path for path in data["tabs"] if path in self.project.files]
+        self.saved_active = data["active"]
 
     def save_progress(self):
         self.sync_files()
-        data = {"level": self.level_index, "solved": sorted(self.solved), **self.project.to_dict(),
-                "tabs": self.open_tabs, "active": self.active}
         try:
-            temporary = SAVE_FILE.with_suffix(".tmp")
-            temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2))
-            temporary.replace(SAVE_FILE)
-        except OSError:
+            self.storage.save(self.player, self.level_index, self.project.to_dict(), self.open_tabs, self.active)
+        except sqlite3.Error:
             self.set_status("Не удалось сохранить прогресс.", ACCENT)
 
     def sync_files(self):
@@ -336,11 +305,13 @@ class Game:
         self.save_progress()
 
     def toggle_explorer(self):
-        if self.explorer.winfo_manager():
-            self.explorer.pack_forget()
+        if str(self.explorer) in map(str, self.workspace.panes()):
+            self.explorer_width = self.explorer.winfo_width()
+            self.workspace.forget(self.explorer)
             self.files_button.configure(bg=BUTTON, fg=TEXT)
         else:
-            self.explorer.pack(side="left", fill="y", padx=(0, 2), before=self.editor_area)
+            self.workspace.add(self.explorer, before=self.editor_area, minsize=140,
+                               width=self.explorer_width, stretch="never")
             self.files_button.configure(bg=HOVER, fg=TEXT)
 
     def show_cursor(self, event=None):
@@ -350,6 +321,11 @@ class Game:
         else:
             self.cursor_label.configure(text="")
 
+    def split(self, parent, orient, gap=12, color=BG):
+        """Панель с перетаскиваемыми границами между частями."""
+        return tk.PanedWindow(parent, orient=orient, bg=color, sashwidth=gap, sashrelief="flat",
+                              borderwidth=0, opaqueresize=True, showhandle=False)
+
     def panel(self, parent):
         return tk.Frame(parent, bg=PANEL, highlightthickness=2, highlightbackground=BORDER,
                         highlightcolor=BORDER)
@@ -358,8 +334,8 @@ class Game:
         return tk.Label(parent, text=text, bg=bg, fg=fg, font=typeface or self.ui,
                         anchor="w", justify="left", padx=0, pady=0)
 
-    def button(self, parent, text, callback, accent=False, compact=False):
-        return button(parent, text, callback, self.ui, accent, compact)
+    def button(self, parent, text, callback, accent=False, compact=False, image=None):
+        return button(parent, text, callback, self.ui, accent, compact, image)
 
     def build_menu(self):
         self.menu = tk.Frame(self.root, bg=BG)
@@ -374,8 +350,11 @@ class Game:
         self.continue_button = self.button(self.menu_actions, "Продолжить", self.close_menu, accent=True)
         self.restart_button = self.button(self.menu_actions, "Начать уровень заново", self.restart_level)
         self.book_button = self.button(self.menu_actions, "Справочник", self.show_book)
+        self.results_button = self.button(self.menu_actions, "Результаты", self.open_results)
+        self.switch_button = self.button(self.menu_actions, "Сменить игрока", self.switch_player)
         self.exit_button = self.button(self.menu_actions, "Выйти из игры", self.close)
-        for button in (self.continue_button, self.restart_button, self.book_button, self.exit_button):
+        for button in (self.continue_button, self.restart_button, self.book_button, self.results_button,
+                       self.switch_button, self.exit_button):
             button.pack(fill="x", pady=4)
 
         self.menu_book = tk.Frame(card, bg=PANEL)
@@ -404,6 +383,106 @@ class Game:
         self.book_text.bind("<ISO_Left_Tab>", lambda event: self.menu_tab(event, backwards=True))
         self.book_back = self.button(self.menu_book, "← Назад", self.show_menu_actions)
         self.book_back.pack(pady=(12, 0))
+
+    def build_popup(self):
+        """Окно победы над полем: заголовок, название уровня и две кнопки."""
+        width, height = POPUP_WIDTH, 230
+        self.popup = tk.Canvas(self.root, bg=PANEL, width=width, height=height, highlightthickness=2,
+                               highlightbackground=ACCENT, highlightcolor=ACCENT)
+        self.popup_title = self.popup.create_text(width // 2, 50, text="", fill=TEXT, font=self.title)
+        self.popup_level = self.popup.create_text(width // 2, 90, text="", fill=MUTED, font=self.ui)
+        self.popup_stats = self.popup.create_text(width // 2, 120, text="", fill=SAND, font=self.small)
+        self.popup_actions = tk.Frame(self.popup, bg=PANEL)
+        self.popup.create_window(width // 2, 176, window=self.popup_actions)
+        self.popup_back = self.button(self.popup_actions, "← Назад", self.close_popup)
+        self.popup_next = self.button(self.popup_actions, "Дальше →",
+                                      lambda: self.select_level(self.level_index + 1), accent=True)
+        for control in (self.popup_back, self.popup_next):
+            control.bind("<Return>", lambda event: event.widget.invoke())
+        self.confetti = []
+        self.confetti_job = None
+
+    def show_popup(self):
+        last = self.level_index == len(LEVELS) - 1
+        everything = len(self.solved) == len(LEVELS)
+        self.popup.itemconfigure(self.popup_title, text="Курс пройден!" if everything else "Уровень пройден!")
+        self.popup.itemconfigure(self.popup_level, text=f"Решены все {len(LEVELS)} уровней" if everything
+                                 else f"{self.level_index + 1}. {self.level['name']}")
+        attempts, hints, best = self.storage.level_stats(self.player, self.level_index)
+        self.popup.itemconfigure(self.popup_stats, text=f"Команд · {self.run_steps}   Лучший · {best}   "
+                                 f"Запусков · {attempts}")
+        self.popup_back.pack_forget()
+        self.popup_next.pack_forget()
+        self.popup_back.pack(side="left", padx=6)
+        if not last:
+            self.popup_next.pack(side="left", padx=6)
+        # Поле бывает уже окна победы: тогда окно сужается до ширины поля.
+        width = max(300, min(POPUP_WIDTH, self.field.winfo_width() - 16))
+        self.popup.configure(width=width)
+        for item in self.popup.find_all():
+            self.popup.coords(item, width // 2, self.popup.coords(item)[1])
+        self.popup.place(in_=self.field, relx=0.5, rely=0.5, anchor="center")
+        tk.Misc.tkraise(self.popup)  # у Canvas метод lift поднимает фигуры, а не само окно
+        (self.popup_back if last else self.popup_next).focus_set()
+        self.root.update_idletasks()
+        self.launch_confetti()
+
+    def close_popup(self):
+        if not self.popup.winfo_manager():
+            return
+        self.popup.place_forget()
+        if self.confetti_job is not None:
+            self.root.after_cancel(self.confetti_job)
+            self.confetti_job = None
+        self.confetti = []
+        self.field.delete("confetti")
+        if self.active in self.editors:
+            self.editors[self.active].text.focus_set()
+
+    def popup_offset(self):
+        return (self.popup.winfo_rootx() - self.field.winfo_rootx(),
+                self.popup.winfo_rooty() - self.field.winfo_rooty())
+
+    def launch_confetti(self):
+        """Хлопушка над окном победы: кусочки взлетают и плавно падают по полю за окном."""
+        left, top = self.popup_offset()
+        width = self.popup.winfo_width()
+        colors = (ACCENT, MUTED, SAND, TEXT)
+        self.confetti = [
+            [left + random.uniform(0, width), top + random.uniform(0, 12),
+             random.uniform(-6, 6), random.uniform(-14, -5),
+             random.choice((6, 8, 10)), random.choice(colors), random.uniform(0, math.tau)]
+            for _ in range(CONFETTI_PIECES)
+        ]
+        if self.confetti_job is None:
+            self.confetti_step()
+
+    def confetti_step(self):
+        self.confetti_job = None
+        bottom = self.field.winfo_height() + 20
+        for piece in self.confetti:
+            piece[2] *= 0.97
+            piece[3] = min(piece[3] + 0.45, 5.5)
+            piece[6] += 0.22
+            piece[0] += piece[2] + math.sin(piece[6]) * 1.2
+            piece[1] += piece[3]
+        self.confetti = [piece for piece in self.confetti if piece[1] < bottom]
+        self.field.delete("confetti")
+        for x, y, _, _, size, color, spin in self.confetti:
+            # Ширина меняется по косинусу, будто кусочек переворачивается в воздухе.
+            half_width = max(1, round(abs(math.cos(spin)) * size / 2))
+            half_height = size // 2
+            x, y = round(x), round(y)
+            self.field.create_rectangle(x - half_width, y - half_height, x + half_width, y + half_height,
+                                        fill=color, width=0, tags="confetti")
+        if self.confetti:
+            self.confetti_job = self.root.after(CONFETTI_MS, self.confetti_step)
+
+    def escape(self, event=None):
+        if self.popup.winfo_manager() and not self.menu_open:
+            self.close_popup()
+            return "break"
+        return self.toggle_menu(event)
 
     def show_book(self):
         self.menu_actions.pack_forget()
@@ -475,7 +554,7 @@ class Game:
         self.reset()
 
     def menu_tab(self, event, backwards=False):
-        if not self.menu_open:
+        if not self.menu_open or self.results.winfo_manager():
             return
         if self.menu_book.winfo_manager():
             buttons = self.book_page_buttons + [self.book_text, self.book_back]
@@ -537,10 +616,11 @@ class Game:
 
     def reveal_hint(self):
         self.show_guidance(self.hints_shown + 1)
+        self.storage.record_hints(self.player, self.level_index, self.hints_shown)
 
-    def show_field(self, index, state):
+    def show_field(self, index, state, animate=False):
         maps = self.level["maps"]
-        self.field.show(maps[index], state)
+        self.field.show(maps[index], state, self.level["task"], self.level["requires"], animate)
         self.cargo_label.configure(text=f"В руках · {state.carrying or 'пусто'}")
         if len(maps) > 1:
             self.map_label.configure(text=f"{index + 1}/{len(maps)}")
@@ -585,6 +665,7 @@ class Game:
         self.mark()
 
     def reset(self):
+        self.close_popup()
         self.cancel_run()
         self.show_field(0, Robot(self.level["maps"][0]).state)
         self.set_status()
@@ -595,6 +676,7 @@ class Game:
         files = dict(self.project.files)
         entry = self.project.level_paths[self.level_index]
         self.reset()
+        self.run_steps = 0
         self.playing = autoplay
         self.open_file(entry, switch_level=False)
         receiver, sender = self.context.Pipe(duplex=False)
@@ -617,6 +699,7 @@ class Game:
                 return
             self.stop_worker()
             self.frames.extend(self.result.frames)
+            self.run_steps = sum(1 for frame in self.result.frames if frame.line is not None)
             if not self.menu_open:
                 self.advance()
         elif time.monotonic() >= deadline:
@@ -642,7 +725,7 @@ class Game:
         self.job = None
         if self.frames:
             frame = self.frames.popleft()
-            self.show_field(frame.map_index, frame.state)
+            self.show_field(frame.map_index, frame.state, animate=True)
             self.mark(frame.file, frame.line)
         if self.frames:
             if self.playing:
@@ -664,6 +747,10 @@ class Game:
         self.stop_worker()
         self.playing = False
         self.result = None
+        try:
+            self.storage.record_run(self.player, self.level_index, success, self.run_steps, message)
+        except sqlite3.Error:
+            pass
         if success:
             self.solved.add(self.level_index)
             if len(self.solved) == len(LEVELS):
@@ -676,6 +763,8 @@ class Game:
         self.set_status(message, TEXT if success else ACCENT)
         self.update_buttons()
         self.save_progress()
+        if success:
+            self.show_popup()
 
     def toggle_run(self, event=None):
         if self.menu_open:
@@ -698,14 +787,80 @@ class Game:
                 self.advance()
         return "break"
 
-    def close(self):
+    def open_results(self):
+        self.menu.grab_release()
+        self.results.open(select=self.player)
+        self.results.grab_set()
+
+    def close_results(self):
+        self.results.grab_release()
+        self.results.close()
+        self.menu.grab_set()
+        self.results_button.focus_set()
+
+    def teardown(self):
         self.cancel_run()
+        self.close_popup()
         self.save_progress()
+        self.menu.grab_release()
+        for sequence in self.KEYS:
+            self.root.unbind(sequence)
+        for child in self.root.winfo_children():
+            child.destroy()
+
+    def switch_player(self):
+        self.teardown()
+        self.on_switch()
+
+    def close(self):
+        self.teardown()
         self.root.destroy()
 
 
-if __name__ == "__main__":
+class App:
+    """Окно приложения: выбор игрока, таблица результатов и сама игра."""
+
+    def __init__(self, root, storage):
+        self.root = root
+        self.storage = storage
+        root.title("Робот-программист")
+        root.geometry("1280x820")
+        root.minsize(1040, 660)
+        root.configure(bg=BG)
+        self.icon = tk.PhotoImage(master=root, file=TEXTURES / "robot_right.png").zoom(2)
+        root.iconphoto(True, self.icon)
+        self.fonts = fonts(root)
+        self.show_players()
+
+    def show_players(self, select=None):
+        self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
+        self.screen = PlayerScreen(self.root, self.storage, self.fonts, self.play, self.open_results,
+                                   self.root.destroy)
+        self.screen.place(x=0, y=0, relwidth=1, relheight=1)
+        self.results = ResultsView(self.root, self.storage, self.fonts, self.close_results)
+
+    def open_results(self):
+        self.results.open(select=self.screen.selected())
+
+    def close_results(self):
+        self.results.close()
+        self.screen.refresh(select=self.screen.selected())
+
+    def play(self, player):
+        for child in self.root.winfo_children():
+            child.destroy()
+        Game(self.root, self.storage, player, self.show_players)
+
+
+def main():
     load_pixel_font()
+    storage = Storage()
+    storage.import_old_save()
     window = tk.Tk()
-    Game(window)
+    App(window, storage)
     window.mainloop()
+    storage.close()
+
+
+if __name__ == "__main__":
+    main()

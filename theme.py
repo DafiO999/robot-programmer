@@ -1,6 +1,7 @@
 """Цвета и общие элементы интерфейса."""
 
 import tkinter as tk
+from tkinter import font
 
 
 # Палитра: #f4f1de #e07a5f #3d405b #81b29a #f2cc8f и несколько промежуточных оттенков.
@@ -38,3 +39,11 @@ def button(parent, text, callback, typeface, accent=False, compact=False, image=
         borderwidth=2, highlightthickness=1, highlightbackground=DARK,
         highlightcolor=ACCENT, padx=4 if compact else 10, pady=3 if compact else 5, cursor="hand2",
     )
+
+
+def fonts(root):
+    """Пиксельный шрифт Monocraft трёх размеров или моноширинный шрифт системы."""
+    pixel = "Monocraft"
+    if pixel not in font.families(root):
+        pixel = font.nametofont("TkFixedFont").actual("family")
+    return (pixel, -16), (pixel, -14), (pixel, -24)
